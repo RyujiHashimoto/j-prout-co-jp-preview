@@ -1,0 +1,58 @@
+name: Deploy GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble _site and decode binary assets
+        run: |
+          python3 - <<'EOF'
+          import base64, pathlib, shutil
+          site = pathlib.Path('_site')
+          if site.exists():
+              shutil.rmtree(site)
+          site.mkdir()
+          skip = {'.git', '.github', '_b64', '_site', 'README.md'}
+          for p in pathlib.Path('.').iterdir():
+              if p.name in skip:
+                  continue
+              dest = site / p.name
+              if p.is_dir():
+                  shutil.copytree(p, dest)
+              else:
+                  shutil.copy2(p, dest)
+          b64_root = pathlib.Path('_b64')
+          if b64_root.exists():
+              for p in b64_root.rglob('*.b64'):
+                  rel = p.relative_to(b64_root)
+                  out = site / rel.with_name(rel.name[:-4])
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  out.write_bytes(base64.b64decode(p.read_text()))
+          EOF
+      - name: Ensure Pages is enabled
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST repos/${{ github.repository }}/pages -f build_type=workflow || true
+          gh api --method PUT repos/${{ github.repository }}/pages -f build_type=workflow || true
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+      - id: deployment
+        uses: actions/deploy-pages@v4
